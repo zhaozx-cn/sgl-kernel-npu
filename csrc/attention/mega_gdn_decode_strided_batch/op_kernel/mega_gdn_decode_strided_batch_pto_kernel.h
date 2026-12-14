@@ -505,11 +505,13 @@ AICORE PTO_INLINE uint16_t GetFftsMessage(uint16_t mode, uint16_t flag)
            ((flag & 0xf) << kSyncFlagShift);
 }
 
+// The pinned pto-isa revision predates pto::SyncCoreType. AscendC::SyncAll<true>
+// is the same AIV-only cross-core barrier on this SDK.
 AICORE PTO_INLINE void SyncAllAiv()
 {
     pipe_barrier(PIPE_ALL);
 #if defined(PTO_NPU_ARCH_A5)
-    SYNCALL<pto::SyncCoreType::AIVOnly>();
+    AscendC::SyncAll<true>();
 #else
     ffts_cross_core_sync(PIPE_MTE3, GetFftsMessage(0, kSyncAivOnlyFlag));
     wait_flag_dev(kSyncAivOnlyFlag);
@@ -520,7 +522,7 @@ AICORE PTO_INLINE void SyncAllAivStatePublish()
 {
     pipe_barrier(PIPE_ALL);
 #if defined(PTO_NPU_ARCH_A5)
-    SYNCALL<pto::SyncCoreType::AIVOnly>();
+    AscendC::SyncAll<true>();
 #else
     ffts_cross_core_sync(
         PIPE_MTE3, GetFftsMessage(0, kStatePublishAivFlag));

@@ -207,14 +207,11 @@ AICORE PTO_INLINE void MulAddDst(TileUbDataND<T, Rows, Cols> &dst,
                                  TileUbDataND<T, Rows, Cols> &src1,
                                  TileUbDataND<T, Rows, Cols> &tmp)
 {
-#if defined(PTO_NPU_ARCH_A5)
-    (void)tmp;
-    TMULADDDST(dst, src0, src1);
-#else
+    // This repository pins a pto-isa revision that predates TMULADDDST. Use the
+    // same portable multiply-plus-add path the non-A5 targets already take.
     TMUL(tmp, src0, src1);
     VectorBarrier();
     TADD(dst, dst, tmp);
-#endif
 }
 
 #if !defined(PTO_NPU_ARCH_A5)
@@ -482,11 +479,13 @@ AICORE PTO_INLINE uint16_t GetFftsMessage(uint16_t mode, uint16_t flag)
            ((flag & 0xf) << kSyncFlagShift);
 }
 
+// The pinned pto-isa revision predates pto::SyncCoreType. AscendC::SyncAll<true>
+// is the same AIV-only cross-core barrier on this SDK.
 AICORE PTO_INLINE void SyncAllAiv()
 {
     pipe_barrier(PIPE_ALL);
 #if defined(PTO_NPU_ARCH_A5)
-    SYNCALL<pto::SyncCoreType::AIVOnly>();
+    AscendC::SyncAll<true>();
 #else
     ffts_cross_core_sync(PIPE_MTE3, GetFftsMessage(0, kSyncAivOnlyFlag));
     wait_flag_dev(kSyncAivOnlyFlag);
@@ -497,7 +496,7 @@ AICORE PTO_INLINE void SyncAllAivStatePublish()
 {
     pipe_barrier(PIPE_ALL);
 #if defined(PTO_NPU_ARCH_A5)
-    SYNCALL<pto::SyncCoreType::AIVOnly>();
+    AscendC::SyncAll<true>();
 #else
     ffts_cross_core_sync(
         PIPE_MTE3, GetFftsMessage(0, kStatePublishAivFlag));
