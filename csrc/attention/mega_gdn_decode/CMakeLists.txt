@@ -10,7 +10,8 @@ sgl_register_operator(
     INFER_SOURCES op_host/mega_gdn_decode_infer.cpp
     TILING_SOURCES op_host/mega_gdn_decode_tiling.cpp
     KERNEL_SOURCES op_kernel/mega_gdn_decode.cpp
-    KERNEL_INCLUDE_DIRECTORIES op_kernel ../../../../third_party/pto-isa/include
+    # Paths resolve against this declaration's directory, not op_kernel/.
+    KERNEL_INCLUDE_DIRECTORIES op_kernel ../../../third_party/pto-isa/include
     KERNEL_COMPILE_OPTIONS "--cce-auto-sync=on" "-Wno-deprecated-declarations" "-Wno-error"
     TORCH_ADAPTER torch_adapter.cpp
 )
