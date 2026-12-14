@@ -45,6 +45,9 @@
 | [chunk_gated_delta_rule](operators/attention/gdn/chunk_gated_delta_rule.md) | `ascendc`, `torch_native` |
 | [chunk_gated_delta_rule_npu](operators/attention/gdn/chunk_gated_delta_rule_npu.md) | `triton`, `torch_native` |
 | [recurrent_gated_delta_rule](operators/attention/gdn/recurrent_gated_delta_rule.md) | `ascendc`, `torch_native` |
+| [mega_gdn_decode](operators/attention/gdn/mega_gdn_decode.md) | `ascendc`, `torch_native` |
+| [mega_gdn_decode_strided_batch](operators/attention/gdn/mega_gdn_decode_strided_batch.md) | `ascendc` (ARCH35) |
+| [mega_gdn_decode_strided](operators/attention/gdn/mega_gdn_decode_strided.md) | `ascendc` (ARCH35) |
 | [la](operators/attention/laser_attention.md) | `ascendc` (ARCH22), `torch_native` |
 | [rain_fusion_attention](operators/attention/rain_fusion_attention.md) | `cann_ops_transformer` (ARCH22), `torch_native` |
 | [ada_block_sparse_attention](operators/attention/ada_block_sparse_attention.md) | `ascendc` (ARCH22), `torch_native` |
