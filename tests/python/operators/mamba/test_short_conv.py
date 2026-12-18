@@ -37,13 +37,31 @@ def _skip_wide_window_on_cann_9_1(width):
         pytest.skip("Triton short_conv requires CANN 9.2+ for W=5..8")
 
 
-def generate_data(batch, width, dtype):
+def generate_data(batch, width, dtype, channels=10240):
     torch.manual_seed(42)
     return (
-        torch.randn(batch, 10240, 9 + width, dtype=dtype),
-        torch.randn(10240, 1, 4, dtype=dtype),
+        torch.randn(batch, channels, 9 + width, dtype=dtype),
+        torch.randn(channels, 1, 4, dtype=dtype),
         3,
     )
+
+
+@pytest.mark.parametrize(
+    "batch,width,single,channels",
+    [
+        pytest.param(8, 1, True, 8192, id="channels-8192-decode-b8-w1"),
+        pytest.param(1, 4, False, 8192, id="channels-8192-mtp-b1-w4"),
+        pytest.param(3, 2, False, 8193, id="channels-8193-nondivisible-tail"),
+    ],
+)
+def test_short_conv_channel_sizes(batch, width, single, channels):
+    args = generate_data(batch, width, torch.bfloat16, channels=channels)
+    check_accuracy(
+        short_conv, args=args, kwargs={"single_token": single}, standard=STANDARD
+    )
+    out = short_conv(*args, single_token=single)
+    assert out.shape == ((batch, channels) if single else (batch, width, channels))
+    assert out.is_contiguous()
 
 
 @pytest.mark.parametrize(

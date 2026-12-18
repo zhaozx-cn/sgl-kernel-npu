@@ -19,9 +19,10 @@ def _vector_cores(device_index):
 
 def _validate(x, weight, dilation, single_token):
     if x.ndim != 3 or weight.ndim != 3:
-        raise ValueError("Expected input [B,10240,T] and weight [10240,1,4]")
-    if x.shape[1] != 10240 or tuple(weight.shape) != (10240, 1, 4):
-        raise ValueError("PLE requires C=10240 and weight [10240,1,4]")
+        raise ValueError("Expected input [B,C,T] and weight [C,1,4]")
+    channels = x.shape[1]
+    if channels <= 0 or tuple(weight.shape) != (channels, 1, 4):
+        raise ValueError("PLE requires matching C>0 and weight [C,1,4]")
     if x.device != weight.device or x.device.type != "npu":
         raise ValueError("Input and weight must be on the same NPU")
     if x.dtype not in (torch.bfloat16, torch.float16) or weight.dtype != x.dtype:
@@ -41,11 +42,11 @@ def _validate(x, weight, dilation, single_token):
 def launch_info(x, weight, dilation, *, single_token=False):
     """Validate depthwise convolution inputs and choose the channel tile.
 
-    x is [B,10240,9+W] and weight is [10240,1,4], contiguous on the same
+    x is [B,C,9+W] and weight is [C,1,4], contiguous on the same
     NPU with matching BF16 or FP16 dtype. Dilation is 3 and W is 1..8.
     The caller supplies nine history positions followed by W new tokens.
-    For example, input [B,10240,13] produces output [B,4,10240].
-    single_token=True requires W=1 and returns [B,10240].
+    For example, input [B,C,13] produces output [B,4,C].
+    single_token=True requires W=1 and returns [B,C].
 
     All supported shapes use the same FP32-accumulating Triton kernel.
     Channel tiles for B=1 and B>1 are 512 and 1024 for W=1, 256 and 512
@@ -67,7 +68,7 @@ def launch_info(x, weight, dilation, *, single_token=False):
     # Output span B*W*C is smaller; storage offsets are part of the base pointer.
     if b * c * t + triton.next_power_of_2(block * t) >= 2**31:
         raise ValueError("PLE input span plus tile margin exceeds safe int32 indexing")
-    tasks = b * (c // block)
+    tasks = b * ((c + block - 1) // block)
     return dict(
         branch="empty" if b == 0 else "triton",
         output_width=width,
@@ -97,9 +98,15 @@ def _packed_conv(
     iw = tl.arange(0, BLOCK * K)
     # Reuse is safe only if this program visits the same channels in each batch.
     REUSE: tl.constexpr = TASKS > GRID and GRID % ((C + BLOCK - 1) // BLOCK) == 0
+    FULL_TILE: tl.constexpr = C % BLOCK == 0
     if REUSE:
         c0 = (tl.program_id(0) % ((C + BLOCK - 1) // BLOCK)) * BLOCK
-        w = tl.load(Weight + c0 * K + iw)
+        if FULL_TILE:
+            w = tl.load(Weight + c0 * K + iw)
+        else:
+            w = tl.load(
+                Weight + c0 * K + iw, c0 * K + iw < C * K, other=0
+            ).to(X.dtype.element_ty)
         w0 = tl.gather(w, channel * K, 0).to(tl.float32)
         w1 = tl.gather(w, channel * K + 1, 0).to(tl.float32)
         w2 = tl.gather(w, channel * K + 2, 0).to(tl.float32)
@@ -137,7 +144,14 @@ def _packed_conv(
                 prod = a.to(tl.float32) * v.to(tl.float32)
                 acc = acc + prod
             # Write directly in the model's [batch, token, channel] order.
-            tl.store(Out + (b * W + token) * C + c0 + channel, acc)
+            if FULL_TILE:
+                tl.store(Out + (b * W + token) * C + c0 + channel, acc)
+            else:
+                tl.store(
+                    Out + (b * W + token) * C + c0 + channel,
+                    acc,
+                    c0 + channel < C,
+                )
 
 
 def short_conv(conv_input, weight, dilation, *, single_token=False):
