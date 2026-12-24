@@ -30,6 +30,7 @@ def _layer_norm_fwd_1pass_kernel_npu(
     eps,  # epsilon to avoid division by zero
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
+    EVEN_N: tl.constexpr,
     HAS_BIAS: tl.constexpr,
     HAS_Z: tl.constexpr,
     NORM_BEFORE_GATE: tl.constexpr,
@@ -47,10 +48,15 @@ def _layer_norm_fwd_1pass_kernel_npu(
 
     # Load weight once (broadcasted over rows)
     cols = tl.arange(0, BLOCK_N)
-    col_mask = cols < N
-    w = tl.load(W + cols, mask=col_mask).to(tl.float32)
-    if HAS_BIAS:
-        b = tl.load(B + cols, mask=col_mask).to(tl.float32)
+    if EVEN_N:
+        w = tl.load(W + cols).to(tl.float32)
+        if HAS_BIAS:
+            b = tl.load(B + cols).to(tl.float32)
+    else:
+        col_mask = cols < N
+        w = tl.load(W + cols, mask=col_mask).to(tl.float32)
+        if HAS_BIAS:
+            b = tl.load(B + cols, mask=col_mask).to(tl.float32)
 
     for row_block_start in tl.range(pid_m * BLOCK_M, M, BLOCK_M * tl.num_programs(0)):
         # Compute row indices for this program
@@ -59,28 +65,47 @@ def _layer_norm_fwd_1pass_kernel_npu(
 
         # Load X: shape [BLOCK_M, BLOCK_N]
         x_ptrs = X + rows[:, None] * stride_x_row + cols[None, :] + group * N
-        x = tl.load(x_ptrs, mask=row_mask[:, None] & col_mask[None, :]).to(tl.float32)
+        if EVEN_N:
+            x = tl.load(x_ptrs, mask=row_mask[:, None]).to(tl.float32)
+        else:
+            x = tl.load(
+                x_ptrs, mask=row_mask[:, None] & col_mask[None, :]
+            ).to(tl.float32)
 
         # Load Z if needed
         if HAS_Z:
             z_ptrs = Z + rows[:, None] * stride_z_row + cols[None, :] + group * N
-            z = tl.load(z_ptrs, mask=row_mask[:, None] & col_mask[None, :]).to(
-                tl.float32
-            )
+            if EVEN_N:
+                z = tl.load(z_ptrs, mask=row_mask[:, None]).to(tl.float32)
+            else:
+                z = tl.load(
+                    z_ptrs, mask=row_mask[:, None] & col_mask[None, :]
+                ).to(tl.float32)
             if not NORM_BEFORE_GATE:
                 x *= z * tl.sigmoid(z)
 
         # Compute statistics per row
         if not IS_RMS_NORM:
-            mean = tl.sum(x, axis=1) / N  # [BLOCK_M]
-            xbar = tl.where(col_mask[None, :], x - mean[:, None], 0.0)
-            var = tl.sum(xbar * xbar, axis=1) / N
+            if EVEN_N:
+                mean = tl.sum(x, axis=1) * (1.0 / BLOCK_N)  # [BLOCK_M]
+            else:
+                mean = tl.sum(x, axis=1) / N  # [BLOCK_M]
+            if EVEN_N:
+                xbar = x - mean[:, None]
+                var = tl.sum(xbar * xbar, axis=1) * (1.0 / BLOCK_N)
+            else:
+                xbar = tl.where(col_mask[None, :], x - mean[:, None], 0.0)
+                var = tl.sum(xbar * xbar, axis=1) / N
             tl.store(Mean + rows, mean, mask=row_mask)
         else:
-            xbar = tl.where(col_mask[None, :], x, 0.0)
-            var = tl.sum(xbar * xbar, axis=1) / N
+            if EVEN_N:
+                xbar = x
+                var = tl.sum(xbar * xbar, axis=1) * (1.0 / BLOCK_N)
+            else:
+                xbar = tl.where(col_mask[None, :], x, 0.0)
+                var = tl.sum(xbar * xbar, axis=1) / N
 
-        rstd = 1.0 / tl.sqrt(var + eps)  # [BLOCK_M]
+        rstd = tl.rsqrt(var + eps)  # [BLOCK_M]
         tl.store(Rstd + rows, rstd, mask=row_mask)
 
         # Normalize
@@ -99,7 +124,10 @@ def _layer_norm_fwd_1pass_kernel_npu(
 
         # Store output
         y_ptrs = Y + rows[:, None] * stride_y_row + cols[None, :] + group * N
-        tl.store(y_ptrs, y, mask=row_mask[:, None] & col_mask[None, :])
+        if EVEN_N:
+            tl.store(y_ptrs, y, mask=row_mask[:, None])
+        else:
+            tl.store(y_ptrs, y, mask=row_mask[:, None] & col_mask[None, :])
 
 
 def layer_norm_fwd(
@@ -155,6 +183,7 @@ def layer_norm_fwd(
         eps,
         BLOCK_M=BLOCK_M,
         BLOCK_N=BLOCK_N,
+        EVEN_N=group_size == BLOCK_N,
         NORM_BEFORE_GATE=norm_before_gate,
         IS_RMS_NORM=is_rms_norm,
         # Remove multibuffer if not needed
